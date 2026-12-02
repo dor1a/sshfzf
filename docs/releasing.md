@@ -31,7 +31,7 @@ Edit the formula with Homebrew itself. Homebrew only loads a formula from a tap 
 brew bump-formula-pr --write-only --no-audit \
   --url=https://github.com/dor1a/sshfzf/archive/refs/tags/v0.2.2.tar.gz dor1a/tap/sshfzf
 tap=$(brew --repo dor1a/tap)
-git -C "$tap" commit -am "feat(sshfzf): update the formula to v0.2.2"
+git -C "$tap" commit -m "feat(sshfzf): update the formula to v0.2.2" Formula/sshfzf.rb
 git -C "$tap" push origin main
 ```
 
@@ -55,10 +55,14 @@ To replace it, delete the old one from `gh repo deploy-key list -R dor1a/homebre
 
 ```sh
 d=$(mktemp -d)
-ssh-keygen -t ed25519 -N "" -C "sshfzf tap workflow" -f "$d/key" -q
-gh repo deploy-key add "$d/key.pub" --allow-write -t "sshfzf tap workflow" -R dor1a/homebrew-tap
+ssh-keygen -t ed25519 -N "" -C "sshfzf tap workflow" -f "$d/key" -q &&
+gh repo deploy-key add "$d/key.pub" --allow-write -t "sshfzf tap workflow" -R dor1a/homebrew-tap &&
 gh secret set TAP_DEPLOY_KEY -R dor1a/sshfzf < "$d/key"
+ok=$?
 rm -rf "$d"
+[ "$ok" -eq 0 ] && gh repo deploy-key list -R dor1a/homebrew-tap
 ```
 
-A deploy key added with `gh` goes away if the GitHub CLI's authorization is revoked on GitHub (`gh auth logout` only clears the local login). The workflow then fails at the checkout step; run the commands above again.
+A failed step skips the rest, removes the key files and leaves a non-zero status. If only the secret failed, the tap keeps a deploy key with no private half; delete it with `gh repo deploy-key delete <id>` and run the block again.
+
+A deploy key added with `gh` belongs to the GitHub CLI's OAuth token, and GitHub deletes the key when that token is revoked. By default `gh auth logout` revokes it (gh 2.106.0; `--no-revoke` only clears the local login), as does revoking the GitHub CLI app on GitHub. The workflow then fails at the checkout step; run the commands above again. To keep the key apart from `gh`, add `key.pub` on the tap's Settings, Deploy keys page instead of with `gh repo deploy-key add`.

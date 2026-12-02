@@ -14,8 +14,8 @@ on:
 permissions: {}
 
 # Runs touch the same file in the tap, so one waits while another runs. A newer
-# run replaces one that is still waiting; the version check below keeps the
-# newest release either way.
+# run replaces one that is still waiting, so push tags in version order; the
+# version check below stops an older tag from rolling the formula back.
 concurrency:
   group: tap-formula
   cancel-in-progress: false
