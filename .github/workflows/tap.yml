@@ -1,0 +1,80 @@
+name: tap
+
+# When a release tag is pushed, point the Homebrew formula in dor1a/homebrew-tap
+# at that tag's tarball. The token is a fine-grained PAT that can write the
+# contents of dor1a/homebrew-tap and nothing else.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+# The tarball is public and the tap is reached with TAP_TOKEN, so the
+# automatic GITHUB_TOKEN needs no permissions.
+permissions: {}
+
+# Runs touch the same file in the tap, so one waits while another runs. A newer
+# run replaces one that is still waiting; the version check below keeps the
+# newest release either way.
+concurrency:
+  group: tap-formula
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # An explicit bash adds -o pipefail to the default -e.
+    shell: bash
+
+jobs:
+  formula:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tarball checksum
+        id: sum
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $GITHUB_REF_NAME"; exit 1; }
+          url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/src.tar.gz" "$url"
+          sum=$(sha256sum "$RUNNER_TEMP/src.tar.gz" | cut -d' ' -f1)
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bad checksum"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          repository: dor1a/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+          path: tap
+
+      - name: Update the formula
+        id: update
+        env:
+          URL: ${{ steps.sum.outputs.url }}
+          SHA: ${{ steps.sum.outputs.sha256 }}
+        run: |
+          f=tap/Formula/sshfzf.rb
+          # Re-running an older tag must not roll the formula back.
+          cur=$(sed -nE 's|^  url ".*/refs/tags/v([0-9]+\.[0-9]+\.[0-9]+)\.tar\.gz"$|\1|p' "$f")
+          new=${GITHUB_REF_NAME#v}
+          if [[ -n "$cur" && "$cur" != "$new" && "$(printf '%s\n' "$cur" "$new" | sort -V | tail -n 1)" == "$cur" ]]; then
+            echo "formula is at v$cur, newer than $GITHUB_REF_NAME; leaving it"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sed -i -E "s|^  url \".*\"$|  url \"${URL}\"|; s|^  sha256 \".*\"$|  sha256 \"${SHA}\"|" "$f"
+          grep -qF "url \"${URL}\"" "$f"
+          grep -qF "sha256 \"${SHA}\"" "$f"
+          git -C tap diff
+
+      - name: Commit to the tap
+        if: steps.update.outputs.skip != 'true'
+        run: |
+          cd tap
+          if git diff --quiet; then
+            echo "formula already points at ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          git config user.name dor1
+          git config user.email me@phomelo.com
+          git commit -am "feat(sshfzf): update the formula to ${GITHUB_REF_NAME}"
+          git push origin HEAD:main
