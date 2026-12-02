@@ -47,12 +47,18 @@ brew upgrade --fetch-HEAD sshfzf                                 # pull newer de
 brew uninstall sshfzf && brew install dor1a/tap/sshfzf          # back to the release
 ```
 
-## The tap token
+## The tap deploy key
 
-The workflow pushes to the tap with the `TAP_TOKEN` secret of this repository. Make a fine-grained personal access token whose repository access is only `dor1a/homebrew-tap` and whose permission is Contents: Read and write, then store it without putting it on the command line:
+The workflow reaches the tap over SSH with a deploy key. Its public half is a read-write deploy key on `dor1a/homebrew-tap`, so it can write that one repository and nothing else, and its private half is the `TAP_DEPLOY_KEY` secret of this repository. The key does not expire.
+
+To replace it, delete the old one from `gh repo deploy-key list -R dor1a/homebrew-tap` with `gh repo deploy-key delete`, then make a new pair, register both halves and remove the files:
 
 ```sh
-gh secret set TAP_TOKEN -R dor1a/sshfzf   # paste the token at the prompt
+d=$(mktemp -d)
+ssh-keygen -t ed25519 -N "" -C "sshfzf tap workflow" -f "$d/key" -q
+gh repo deploy-key add "$d/key.pub" --allow-write -t "sshfzf tap workflow" -R dor1a/homebrew-tap
+gh secret set TAP_DEPLOY_KEY -R dor1a/sshfzf < "$d/key"
+rm -rf "$d"
 ```
 
-When the token expires, the workflow fails at the checkout step. Make a new one and set the secret again.
+A deploy key added with `gh` goes away if the GitHub CLI's authorization is revoked on GitHub (`gh auth logout` only clears the local login). The workflow then fails at the checkout step; run the commands above again.
