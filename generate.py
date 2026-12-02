@@ -234,7 +234,8 @@ def pick(prompt, multi=False):
         sys.exit("name required (or install fzf to pick one)")
     _, hosts = load()
     listing = "\n".join(f"{h['group']}/{h['name']}" for h in hosts)
-    cmd = ["fzf", "--layout=reverse", "--height=60%", f"--prompt={prompt} > "]
+    # Ties in match score keep the file's order, as in the sshfzf picker.
+    cmd = ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index", f"--prompt={prompt} > "]
     if multi:
         cmd += ["--multi", "--header=tab to mark, enter to confirm"]
     # stdout only: fzf draws its interface on stderr, so capturing that leaves
@@ -328,7 +329,7 @@ def pick_group():
     if not shutil.which("fzf"):
         return ask("group", required=True)
     out = subprocess.run(
-        ["fzf", "--layout=reverse", "--height=60%", "--print-query",
+        ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index", "--print-query",
          "--prompt=group > ", "--header=pick one, or type a new path and press enter"],
         input="\n".join(groups), text=True, stdout=subprocess.PIPE,
     ).stdout.splitlines()

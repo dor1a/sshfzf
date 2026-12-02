@@ -67,9 +67,13 @@ sshfzf() {
   # {} is fzf's placeholder and arrives already single-quoted. The group is
   # stripped with ${h##*/} rather than a zsh subscript because this string is
   # run by $SHELL, which is not zsh on every machine.
+  #
+  # fzf still ranks by match score, but most lines score the same for a
+  # query like "gpu", and its default tiebreak (length) would then list them
+  # shortest first. --tiebreak=index keeps those ties in the file's order.
   selected=$(
     grep -vE '^\s*(#|$)' "$SSHFZF_HOSTS" |
-      fzf --layout=reverse --height=60% --border \
+      fzf --layout=reverse --height=60% --border --tiebreak=index \
           --prompt='ssh > ' \
           --header='enter to connect · ctrl-t for the tree' \
           --preview='h={}; ssh -G "${h##*/}" 2>/dev/null |
