@@ -51,18 +51,27 @@ brew uninstall sshfzf && brew install dor1a/tap/sshfzf          # back to the re
 
 The workflow reaches the tap over SSH with a deploy key. Its public half is a read-write deploy key on `dor1a/homebrew-tap`, so it can write that one repository and nothing else, and its private half is the `TAP_DEPLOY_KEY` secret of this repository. The key does not expire.
 
-To replace it, delete the old one from `gh repo deploy-key list -R dor1a/homebrew-tap` with `gh repo deploy-key delete`, then make a new pair, register both halves and remove the files:
+Add the public half on the tap's Settings, Deploy keys page, not with `gh repo deploy-key add`. A deploy key added with `gh` belongs to the GitHub CLI's OAuth token, and GitHub deletes the key when that token is revoked. By default `gh auth logout` revokes it (gh 2.106.0; `--no-revoke` only clears the local login), as does revoking the GitHub CLI app on GitHub, and the workflow then fails at the checkout step. A key added on the page does not depend on the GitHub CLI login.
+
+To replace the key, run the blocks below in one shell, since they share `$d`. Make a new pair and copy its public half:
 
 ```sh
 d=$(mktemp -d)
 ssh-keygen -t ed25519 -N "" -C "sshfzf tap workflow" -f "$d/key" -q &&
-gh repo deploy-key add "$d/key.pub" --allow-write -t "sshfzf tap workflow" -R dor1a/homebrew-tap &&
-gh secret set TAP_DEPLOY_KEY -R dor1a/sshfzf < "$d/key"
-ok=$?
-rm -rf "$d"
-[ "$ok" -eq 0 ] && gh repo deploy-key list -R dor1a/homebrew-tap
+pbcopy < "$d/key.pub"
 ```
 
-A failed step skips the rest, removes the key files and leaves a non-zero status. If only the secret failed, the tap keeps a deploy key with no private half; delete it with `gh repo deploy-key delete <id>` and run the block again.
+On the tap's [deploy keys page](https://github.com/dor1a/homebrew-tap/settings/keys), choose Add deploy key, give it a title such as `sshfzf tap workflow`, paste the key, tick Allow write access and save. Then check that GitHub takes the new key as the tap's:
 
-A deploy key added with `gh` belongs to the GitHub CLI's OAuth token, and GitHub deletes the key when that token is revoked. By default `gh auth logout` revokes it (gh 2.106.0; `--no-revoke` only clears the local login), as does revoking the GitHub CLI app on GitHub. The workflow then fails at the checkout step; run the commands above again. To keep the key apart from `gh`, add `key.pub` on the tap's Settings, Deploy keys page instead of with `gh repo deploy-key add`.
+```sh
+ssh -T -i "$d/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o BatchMode=yes git@github.com
+```
+
+It answers `Hi dor1a/homebrew-tap!`. Store the private half as the secret, then remove the files and clear the clipboard:
+
+```sh
+gh secret set TAP_DEPLOY_KEY -R dor1a/sshfzf < "$d/key" &&
+rm -rf "$d" && pbcopy < /dev/null
+```
+
+If the secret fails, the files stay and the block can run again. Delete the old key last, once the secret holds the new one, on the same page or with `gh repo deploy-key delete <id> -R dor1a/homebrew-tap`.
