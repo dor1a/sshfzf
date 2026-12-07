@@ -56,7 +56,7 @@ Add the public half on the tap's Settings, Deploy keys page, not with `gh repo d
 To replace the key, run the blocks below in one shell, since they share `$d`. Make a new pair and copy its public half:
 
 ```sh
-d=$(mktemp -d)
+d=$(mktemp -d) &&
 ssh-keygen -t ed25519 -N "" -C "sshfzf tap workflow" -f "$d/key" -q &&
 pbcopy < "$d/key.pub"
 ```
@@ -64,14 +64,16 @@ pbcopy < "$d/key.pub"
 On the tap's [deploy keys page](https://github.com/dor1a/homebrew-tap/settings/keys), choose Add deploy key, give it a title such as `sshfzf tap workflow`, paste the key, tick Allow write access and save. Then check that GitHub takes the new key as the tap's:
 
 ```sh
-ssh -T -i "$d/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o BatchMode=yes git@github.com
+ssh -T -F /dev/null -i "$d/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o ControlPath=none -o BatchMode=yes git@github.com
 ```
 
-It answers `Hi dor1a/homebrew-tap!`. Store the private half as the secret, then remove the files and clear the clipboard:
+It answers `Hi dor1a/homebrew-tap!`. `-F /dev/null` leaves out any `IdentityFile` in `~/.ssh/config`, which `IdentitiesOnly=yes` would still try. Store the private half as the secret, then remove the files and clear the clipboard:
 
 ```sh
 gh secret set TAP_DEPLOY_KEY -R dor1a/sshfzf < "$d/key" &&
 rm -rf "$d" && pbcopy < /dev/null
 ```
 
-If the secret fails, the files stay and the block can run again. Delete the old key last, once the secret holds the new one, on the same page or with `gh repo deploy-key delete <id> -R dor1a/homebrew-tap`.
+If the secret fails, the files stay and the block can run again.
+
+Keep the old key until the new one has worked. Re-run the workflow of the latest tag with `gh run rerun <run-id> -R dor1a/sshfzf`: it checks out the tap with the new key and, when the tarball's SHA-256 has not changed, ends with `formula already points at vX.Y.Z` and commits nothing. Then delete the old key on the same page or with `gh repo deploy-key delete <id> -R dor1a/homebrew-tap`. The re-run only reads the tap; the new key normally writes to it for the first time at the next release.
