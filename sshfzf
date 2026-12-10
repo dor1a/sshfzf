@@ -41,8 +41,9 @@ sshfzf-tree() {
   # depth under different parents -- two sites that both have an MGMT below
   # them, say -- and keying on depth alone treats the second one as already
   # printed, leaving its hosts hanging under whichever branch came first.
+  # The hostname after the tab is for the picker; the tree drops it.
   grep -vE '^\s*(#|$)' "$SSHFZF_HOSTS" | awk -F/ '
-    { indent = ""; path = ""
+    { sub(/\t.*/, ""); indent = ""; path = ""
       for (i = 1; i < NF; i++) {
         path = path "/" $i
         if (!(path in seen)) { print indent $i; seen[path] = 1 }
@@ -71,18 +72,36 @@ sshfzf() {
   # fzf still ranks by match score, but most lines score the same for a
   # query like "gpu", and its default tiebreak (length) would then list them
   # shortest first. --tiebreak=index keeps those ties in the file's order.
+  #
+  # Each line is `<group>/<name>`, a tab and the hostname, so typing an
+  # address finds the host. awk pads the paths to one width and colours the
+  # hostname; a line from an older generate.py has no tab and shows as is.
+  # {1} is the path alone, with the padding trimmed. --nth=1,2 makes fzf match
+  # each field on its own, so an anchored query like `gpu1$` still ends at
+  # the name rather than at the address.
   selected=$(
     grep -vE '^\s*(#|$)' "$SSHFZF_HOSTS" |
-      fzf --layout=reverse --height=60% --border --tiebreak=index \
+      awk -F'\t' '
+        { path[NR] = $1; addr[NR] = $2; if (length($1) > w) w = length($1) }
+        END {
+          fmt = "%-" w "s\t\033[36m%s\033[0m\n"
+          for (i = 1; i <= NR; i++)
+            if (addr[i] == "") print path[i]; else printf fmt, path[i], addr[i]
+        }' |
+      fzf --ansi --delimiter='\t' --nth=1,2 \
+          --layout=reverse --height=60% --border --tiebreak=index \
           --prompt='ssh > ' \
           --header='enter to connect · ctrl-t for the tree' \
-          --preview='h={}; ssh -G "${h##*/}" 2>/dev/null |
+          --preview='h={1}; ssh -G "${h##*/}" 2>/dev/null |
                      grep -iE "^(hostname|user|port|proxyjump|identityfile) " ' \
           --preview-window='right,45%,wrap' \
           --bind="ctrl-t:change-preview('$SELF' --tree)"
   ) || return 0
 
-  # Only the last path segment is the ssh host; the rest is the group.
+  # Only the last path segment is the ssh host; the rest is the group. The
+  # hostname and the padding go first.
+  selected=${selected%%$'\t'*}
+  selected=${selected%"${selected##*[![:space:]]}"}
   host=${${(s:/:)selected}[-1]}
   [[ -n "$host" ]] || return 0
   if [[ "$1" == --select ]]; then

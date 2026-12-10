@@ -128,6 +128,14 @@ def validate(hosts):
             problems.append(f"{where}: no group — it would not appear in the picker")
         if not h.get("hostname"):
             problems.append(f"{where}: no hostname")
+        # ~/.ssh/hosts is `<group>/<name>`, a tab and the hostname on one line,
+        # so a tab or line break inside any of them moves the fields; and ssh
+        # reads a Host line's whitespace as a gap between patterns.
+        for key in ("name", "group", "hostname"):
+            if any(c in str(h.get(key) or "") for c in "\t\r\n"):
+                problems.append(f"{where}: {key} contains a tab or line break")
+        if any(c.isspace() for c in str(h.get("name") or "")):
+            problems.append(f"{where}: name contains whitespace — ssh would read it as several hosts")
         # A ProxyJump naming a host that is not defined here resolves to nothing
         # and the connection fails with a message about the jump host instead.
         jump = h.get("proxy_jump")
@@ -166,17 +174,33 @@ def render_config(defaults, hosts):
 
 
 def render_hostlist(hosts):
-    """`<group>/<name>` per line, grouped and blank-line separated so the picker
-    shows the tree as paths in the order this file declares them."""
+    """`<group>/<name>`, a tab and the hostname per line, grouped and
+    blank-line separated so the picker shows the tree as paths in the order
+    this file declares them. The hostname rides along so an address typed into
+    the picker finds its host; everything after the tab is display only."""
     out = [MARKER, ""]
     last = None
     for h in hosts:
         top = h["group"].split("/")[0]
         if last is not None and top != last:
             out.append("")
-        out.append(f"{h['group']}/{h['name']}")
+        out.append(f"{h['group']}/{h['name']}\t{h['hostname']}")
         last = top
     return "\n".join(out) + "\n"
+
+
+def picker_lines(hosts):
+    """The path padded to one width, a tab, then the hostname in cyan, the
+    same layout the sshfzf picker draws from ~/.ssh/hosts. Callers cut each
+    chosen line at the tab, so the colour never reaches a host name."""
+    # set can be the way a missing hostname gets filled in, so an entry
+    # without one is still listed, by its path alone.
+    paths = [f"{h.get('group')}/{h.get('name')}" for h in hosts]
+    width = max(map(len, paths), default=0)
+    return "\n".join(
+        f"{p:<{width}}\t\033[36m{h['hostname']}\033[0m" if h.get("hostname") else p
+        for p, h in zip(paths, hosts)
+    )
 
 
 def render_tree(hosts):
@@ -233,15 +257,17 @@ def pick(prompt, multi=False):
     if not shutil.which("fzf"):
         sys.exit("name required (or install fzf to pick one)")
     _, hosts = load()
-    listing = "\n".join(f"{h['group']}/{h['name']}" for h in hosts)
+    listing = picker_lines(hosts)
     # Ties in match score keep the file's order, as in the sshfzf picker.
-    cmd = ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index", f"--prompt={prompt} > "]
+    # Field by field, so `gpu1$` still anchors on the name, not the address.
+    cmd = ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index", "--ansi",
+           "--delimiter=\t", "--nth=1,2", f"--prompt={prompt} > "]
     if multi:
         cmd += ["--multi", "--header=tab to mark, enter to confirm"]
     # stdout only: fzf draws its interface on stderr, so capturing that leaves
     # the screen blank and the picker exits at once.
     out = subprocess.run(cmd, input=listing, text=True, stdout=subprocess.PIPE).stdout
-    names = [l.rsplit("/", 1)[-1] for l in out.splitlines() if l.strip()]
+    names = [l.split("\t", 1)[0].rstrip().rsplit("/", 1)[-1] for l in out.splitlines() if l.strip()]
     if not names:
         sys.exit(0)
     return names
