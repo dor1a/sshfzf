@@ -190,16 +190,16 @@ def render_hostlist(hosts):
 
 
 def picker_lines(hosts):
-    """The path padded to one width, a tab, then the hostname in cyan, the
-    same layout the sshfzf picker draws from ~/.ssh/hosts. Callers cut each
-    chosen line at the tab, so the colour never reaches a host name."""
+    """The path padded to 1000 columns, a tab, then the hostname, the same
+    layout the sshfzf picker draws from ~/.ssh/hosts. The padding puts the
+    hostname past the right edge, where fzf with --no-hscroll still searches
+    it but never shows it. Callers cut each chosen line at the tab."""
     # set can be the way a missing hostname gets filled in, so an entry
     # without one is still listed, by its path alone.
-    paths = [f"{h.get('group')}/{h.get('name')}" for h in hosts]
-    width = max(map(len, paths), default=0)
     return "\n".join(
-        f"{p:<{width}}\t\033[36m{h['hostname']}\033[0m" if h.get("hostname") else p
-        for p, h in zip(paths, hosts)
+        f"{h.get('group')}/{h.get('name')}".ljust(1000) + f"\t{h['hostname']}"
+        if h.get("hostname") else f"{h.get('group')}/{h.get('name')}"
+        for h in hosts
     )
 
 
@@ -248,6 +248,19 @@ def write(path, text, mode=0o600):
     print(f"wrote {path}")
 
 
+def fzf_version():
+    """(major, minor) of the fzf on PATH, (0, 0) when it does not say."""
+    import subprocess
+
+    out = subprocess.run(["fzf", "--version"], text=True, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL).stdout
+    parts = out.split()[0].split(".") if out.split() else []
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return (0, 0)
+
+
 def pick(prompt, multi=False):
     """Choose host names with fzf. Naming an entry to change means knowing its
     name, and the whole point of this tool is not having to."""
@@ -259,15 +272,27 @@ def pick(prompt, multi=False):
     _, hosts = load()
     listing = picker_lines(hosts)
     # Ties in match score keep the file's order, as in the sshfzf picker.
-    # Field by field, so `gpu1$` still anchors on the name, not the address.
-    cmd = ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index", "--ansi",
-           "--delimiter=\t", "--nth=1,2", f"--prompt={prompt} > "]
+    # Field by field, so `gpu1$` can end at the name, not only at the line's
+    # end. --no-hscroll keeps the hostname out of sight; an empty --ellipsis
+    # (fzf 0.30) drops the `..` an older fzf draws at the edge instead, and
+    # --no-wrap (0.54) stops a --wrap in FZF_DEFAULT_OPTS folding it into view.
+    cmd = ["fzf", "--layout=reverse", "--height=60%", "--tiebreak=index",
+           "--delimiter=\t", "--nth=1,2", "--no-hscroll", f"--prompt={prompt} > "]
+    version = fzf_version()
+    if version >= (0, 30):
+        cmd.append("--ellipsis=")
+    if version >= (0, 54):
+        cmd.append("--no-wrap")
     if multi:
         cmd += ["--multi", "--header=tab to mark, enter to confirm"]
     # stdout only: fzf draws its interface on stderr, so capturing that leaves
     # the screen blank and the picker exits at once.
-    out = subprocess.run(cmd, input=listing, text=True, stdout=subprocess.PIPE).stdout
-    names = [l.split("\t", 1)[0].rstrip().rsplit("/", 1)[-1] for l in out.splitlines() if l.strip()]
+    run = subprocess.run(cmd, input=listing, text=True, stdout=subprocess.PIPE)
+    # 2 is fzf refusing to start, which it has already printed; 1 and 130
+    # (no match, escape) are a quiet no.
+    if run.returncode == 2:
+        sys.exit(2)
+    names = [l.split("\t", 1)[0].rstrip().rsplit("/", 1)[-1] for l in run.stdout.splitlines() if l.strip()]
     if not names:
         sys.exit(0)
     return names

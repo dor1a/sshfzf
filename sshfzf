@@ -53,6 +53,185 @@ sshfzf-tree() {
     }'
 }
 
+# The fzf in use, as major*1000+minor, from SSHFZF_FZF_VERSION, which the
+# picker hands down to its preview. Called on its own, assume a current one.
+sshfzf-fzfver() {
+  local -a v=(${(s:.:)${SSHFZF_FZF_VERSION:-1.0}})
+  print -r -- $(( ${v[1]:-0} * 1000 + ${v[2]:-0} ))
+}
+
+# Reads the fzf options fzf itself reads (FZF_DEFAULT_OPTS_FILE from fzf 0.47,
+# then FZF_DEFAULT_OPTS) and sets three names the caller declares local:
+#   hl     the escape fzf uses for matched characters: the last hl: in
+#          --color, or else the default of the base scheme they name (dark
+#          108, light 66, 16 green, bw none). Empty means no colour, as with
+#          hl:-1, the terminal's own foreground.
+#   icase  smart (fzf's default), on (-i) or off (+i)
+#   exact  1 under -e/--exact, where a leading ' makes a term fuzzy instead
+sshfzf-opts() {
+  local opts=$FZF_DEFAULT_OPTS w prev spec item base=dark c=
+  if [[ -r $FZF_DEFAULT_OPTS_FILE ]] && (( $(sshfzf-fzfver) >= 47 )); then
+    opts="$(<$FZF_DEFAULT_OPTS_FILE) $opts"
+  fi
+  local -a specs
+  hl= icase=smart exact=0
+  for w in ${(Q)${(z)opts}}; do
+    case $w in
+      --color=*) specs+=(${w#--color=}) ;;
+      -i|--ignore-case) icase=on ;;
+      +i|--no-ignore-case) icase=off ;;
+      --smart-case) icase=smart ;;
+      -e|--exact) exact=1 ;;
+      --no-exact) exact=0 ;;
+      *) [[ $prev == --color ]] && specs+=($w) ;;
+    esac
+    prev=$w
+  done
+  for spec in $specs; do
+    for item in ${(s:,:)spec}; do
+      case $item in
+        dark|light|16|base16|bw) base=$item c= ;;
+        hl:*) c=${${item#hl:}%%:*} ;;
+      esac
+    done
+  done
+  if [[ -z $c ]]; then
+    case $base in
+      light) c=66 ;;
+      16|base16) c=green ;;
+      bw) return ;;
+      *) c=108 ;;
+    esac
+  fi
+  local -a names=(black red green yellow blue magenta cyan white)
+  local -i i=${names[(Ie)${c#bright-}]}
+  if [[ $c =~ '^#[0-9a-fA-F]{6}$' ]]; then
+    hl=$'\e[38;2;'$((16#${c[2,3]}))\;$((16#${c[4,5]}))\;$((16#${c[6,7]}))m
+  elif [[ $c == <0-255> ]]; then
+    hl=$'\e[38;5;'${c}m
+  elif [[ $c == bright-* ]] && (( i )); then
+    hl=$'\e['$(( 89 + i ))m
+  elif (( i )); then
+    hl=$'\e['$(( 29 + i ))m
+  fi
+}
+
+# Sets pos, which the caller declares, to the positions in $1 that the one
+# query term $2 matches, empty when it does not. $3 is icase and $4 exact from
+# sshfzf-opts. Read as fzf reads a term: ' flips between fuzzy and exact,
+# 'term' (fzf 0.55) is exact between word boundaries, ^ and $ anchor and are
+# exact, ! excludes and marks nothing. An exact term takes the first
+# occurrence that starts a word, as fzf's scoring favours, else the first. A
+# fuzzy term that is not a substring matches as a subsequence, first fit,
+# which is close to fzf's pick for an address though not always for a name.
+sshfzf-term() {
+  local v=$1 t=$2 lv rest quoted=0 bounded=0 start=0 end=0
+  local -i i j n off at first
+  pos=()
+  [[ -n $t && $t != '!'* ]] || return
+  if [[ $t == "'"?*"'" ]] && (( $(sshfzf-fzfver) >= 55 )); then
+    bounded=1 t=${${t#"'"}%"'"}
+  elif [[ $t == "'"* ]]; then
+    quoted=1 t=${t#"'"}
+  fi
+  [[ $t == '^'* ]] && start=1 t=${t#'^'}
+  [[ $t == *'$' ]] && end=1 t=${t%'$'}
+  [[ -n $t ]] || return
+  if [[ $3 == on || ( $3 == smart && $t == ${(L)t} ) ]]; then
+    lv=${(L)v} t=${(L)t}
+  else
+    lv=$v
+  fi
+  if (( start && end )); then
+    [[ $lv == ${(b)t} ]] && pos=({1..${#t}})
+  elif (( start )); then
+    [[ $lv == ${(b)t}* ]] && pos=({1..${#t}})
+  elif (( end )); then
+    [[ $lv == *${(b)t} ]] && pos=({$(( ${#v} - ${#t} + 1 ))..${#v}})
+  elif [[ $lv == *${(b)t}* ]]; then
+    # every occurrence, 0-based; keep the first that starts a word
+    rest=$lv off=0 first=-1 at=-1
+    while [[ $rest == *${(b)t}* ]]; do
+      i=$(( off + ${#${rest%%${(b)t}*}} ))
+      (( first < 0 )) && (( first = i ))
+      if (( bounded )); then
+        if (( i == 0 )) || [[ ${lv[i]} != [[:alnum:]] ]]; then
+          (( i + ${#t} == ${#lv} )) || [[ ${lv[i + ${#t} + 1]} != [[:alnum:]] ]] && { (( at = i )); break }
+        fi
+      elif (( i == 0 )) || [[ ${lv[i]} != [[:alnum:]] ]]; then
+        (( at = i ))
+        break
+      fi
+      (( off = i + 1 ))
+      rest=${lv:$off}
+    done
+    (( at < 0 && ! bounded )) && (( at = first ))
+    (( at >= 0 )) && pos=({$(( at + 1 ))..$(( at + ${#t} ))})
+  elif (( ! bounded && $4 == quoted )); then
+    # fuzzy: plain term in the default mode, or a quoted one under --exact
+    j=1
+    for (( n = 1; n <= ${#t}; n++ )); do
+      while (( j <= ${#lv} )) && [[ ${lv[j]} != ${(b)t[n]} ]]; do (( j++ )); done
+      (( j <= ${#lv} )) || { pos=(); return }
+      pos+=($j)
+      (( j++ ))
+    done
+  fi
+}
+
+# The hostname $1 with the characters the query $2 matches wrapped in the
+# escape $3, for icase $4 and exact $5; $6 is the path the picker shows. fzf
+# ANDs space-separated terms, and terms joined by a lone | form one group where
+# the first that matches wins. Each term is tried against the fields in order,
+# path then hostname, and fzf marks only the first field it matches, so a term
+# the path already satisfies leaves the hostname plain.
+sshfzf-mark() {
+  local v=$1 line=$6 t out= i on=0
+  [[ -n $3 && -n $2 ]] || { print -r -- "$v"; return }
+  local -a mark=(${(s::)${(l:${#v}::0:)}}) pos words=(${(s: :)2}) group
+  local -i k=1
+  while (( k <= $#words )); do
+    group=(${words[k]})
+    while [[ ${words[k+1]} == '|' && -n ${words[k+2]} ]]; do
+      group+=(${words[k+2]})
+      (( k += 2 ))
+    done
+    (( k++ ))
+    for t in $group; do
+      sshfzf-term "$line" "$t" "$4" "$5"
+      (( $#pos )) && break
+      sshfzf-term "$v" "$t" "$4" "$5"
+      if (( $#pos )); then
+        for i in $pos; do mark[i]=1; done
+        break
+      fi
+    done
+  done
+  for (( i = 1; i <= ${#v}; i++ )); do
+    if (( mark[i] && ! on )); then out+=$3 on=1
+    elif (( ! mark[i] && on )); then out+=$'\e[0m' on=0
+    fi
+    out+=${v[i]}
+  done
+  (( on )) && out+=$'\e[0m'
+  print -r -- "$out"
+}
+
+# The picker's preview: `ssh -G`, which resolves the config the way ssh will
+# (the HostName a pattern expands to, the user, the jump host) and needs no
+# network. The part of the hostname the query matches takes fzf's match
+# colour, so an address search shows where it hit; the rest is plain.
+sshfzf-preview() {
+  local line=$1 host=${1##*/} q=$2 key val hl icase exact
+  sshfzf-opts
+  ssh -G "$host" 2>/dev/null |
+    grep -iE '^(hostname|user|port|proxyjump|identityfile) ' |
+    while read -r key val; do
+      [[ $key == hostname ]] && val=$(sshfzf-mark "$val" "$q" "$hl" "$icase" "$exact" "$line")
+      print -r -- "$key $val"
+    done
+}
+
 sshfzf() {
   if [[ ! -r "$SSHFZF_HOSTS" ]]; then
     print -u2 "sshfzf: no $SSHFZF_HOSTS — run sshfzf generate first"
@@ -61,42 +240,53 @@ sshfzf() {
   command -v fzf >/dev/null || { print -u2 "sshfzf: fzf is not installed"; return 1 }
 
   local selected host
-  # The preview is `ssh -G`, which resolves the config the way ssh will: the
-  # HostName a pattern expands to, the user, the jump host. That is the thing
-  # worth seeing before connecting, and it needs no network.
-  #
-  # {} is fzf's placeholder and arrives already single-quoted. The group is
-  # stripped with ${h##*/} rather than a zsh subscript because this string is
-  # run by $SHELL, which is not zsh on every machine.
+  # The preview is this file again (see sshfzf-preview). fzf runs it with
+  # $SHELL, which is not zsh on every machine, so the work happens in a zsh
+  # called by path, quoted with (qq) so a path with a quote in it survives.
+  # {1} and {q} arrive already single-quoted, and {q} makes fzf rerun the
+  # preview as the query changes.
   #
   # fzf still ranks by match score, but most lines score the same for a
   # query like "gpu", and its default tiebreak (length) would then list them
   # shortest first. --tiebreak=index keeps those ties in the file's order.
   #
   # Each line is `<group>/<name>`, a tab and the hostname, so typing an
-  # address finds the host. awk pads the paths to one width and colours the
-  # hostname; a line from an older generate.py has no tab and shows as is.
+  # address finds the host. The preview already shows the hostname, so the
+  # list keeps it out of sight rather than hidden: fzf never matches a field
+  # it does not show. awk pads the path to 1000 columns, which puts the
+  # hostname past the right edge, and --no-hscroll with an empty --ellipsis
+  # keeps it there with no truncation mark. This is the trick fzf's own
+  # changelog gives for --ellipsis (0.30.0). An older fzf has no --ellipsis
+  # and draws its `..` at the edge instead, which still hides the address.
+  # --wrap (fzf 0.54) in FZF_DEFAULT_OPTS would fold the padding onto the
+  # next row with the address on it, so --no-wrap overrides it.
+  # A line from an older generate.py has no tab and shows as is.
+  #
   # {1} is the path alone, with the padding trimmed. --nth=1,2 makes fzf match
-  # each field on its own, so an anchored query like `gpu1$` still ends at
-  # the name rather than at the address.
+  # each field on its own, so `gpu1$` can end at the name and not only at the
+  # end of the line, and `^10.50` can start at the address.
+  local -a hide ver=(${(s:.:)${${(s: :)$(fzf --version 2>/dev/null)}[1]}})
+  (( ver[1] > 0 || ver[2] >= 30 )) && hide+=(--ellipsis=)
+  (( ver[1] > 0 || ver[2] >= 54 )) && hide+=(--no-wrap)
   selected=$(
     grep -vE '^\s*(#|$)' "$SSHFZF_HOSTS" |
-      awk -F'\t' '
-        { path[NR] = $1; addr[NR] = $2; if (length($1) > w) w = length($1) }
-        END {
-          fmt = "%-" w "s\t\033[36m%s\033[0m\n"
-          for (i = 1; i <= NR; i++)
-            if (addr[i] == "") print path[i]; else printf fmt, path[i], addr[i]
-        }' |
-      fzf --ansi --delimiter='\t' --nth=1,2 \
+      awk -F'\t' '{ if ($2 == "") print $1; else printf "%-1000s\t%s\n", $1, $2 }' |
+      SSHFZF_FZF_VERSION=${(j:.:)ver[1,2]} \
+      fzf --delimiter='\t' --nth=1,2 --no-hscroll "${hide[@]}" \
           --layout=reverse --height=60% --border --tiebreak=index \
           --prompt='ssh > ' \
           --header='enter to connect · ctrl-t for the tree' \
-          --preview='h={1}; ssh -G "${h##*/}" 2>/dev/null |
-                     grep -iE "^(hostname|user|port|proxyjump|identityfile) " ' \
+          --preview="${(qq)SELF} --preview {1} {q}" \
           --preview-window='right,45%,wrap' \
-          --bind="ctrl-t:change-preview('$SELF' --tree)"
-  ) || return 0
+          --bind="ctrl-t:change-preview(${(qq)SELF} --tree)"
+  )
+  # 1 is no match and 130 is escape, both a quiet no; 2 is fzf refusing to
+  # start (an option this fzf does not know), which it has already printed.
+  case $? in
+    0) ;;
+    2) return 2 ;;
+    *) return 0 ;;
+  esac
 
   # Only the last path segment is the ssh host; the rest is the group. The
   # hostname and the padding go first.
@@ -117,6 +307,7 @@ sshfzf() {
 
 case "$1" in
   --tree) sshfzf-tree ;;
+  --preview) sshfzf-preview "$2" "$3" ;;
   --select) sshfzf --select ;;
   generate) shift; exec "$REPO/generate.py" "$@" ;;
   add|set|remove) exec "$REPO/generate.py" "$@" ;;

@@ -100,10 +100,11 @@ you run a clone on a Mac and `which sshfzf` comes up empty.
 | `sshfzf --tree` | print the tree and nothing else |
 | `sshfzf --select` | print the selected SSH alias without connecting; cancellation prints nothing |
 
-Each host shows its hostname beside the path, and the search covers both, so
+The list shows paths only, but the search covers each host's hostname too, so
 typing part of an address such as `242` or `10.0.1` finds the host as well as
-its name does. Run `sshfzf generate` once after upgrading so `~/.ssh/hosts`
-carries the hostnames; until then the picker shows paths only.
+its name does. In the preview, the part of the hostname you typed takes the
+colour fzf gives matches (the `hl:` of `FZF_DEFAULT_OPTS`). Run `sshfzf generate` once after upgrading so `~/.ssh/hosts` carries
+the hostnames; until then the picker searches paths only.
 
 The preview runs `ssh -G`, which resolves the config the way ssh itself will —
 the hostname a pattern expands to, the user, the jump host. It touches no
